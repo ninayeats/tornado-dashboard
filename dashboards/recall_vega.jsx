@@ -155,11 +155,77 @@ const spec = {
   },
 };
 
+// <VegaChart> gives Vega no tooltip handler, so Vega falls back to setting a
+// native `title` attribute on the chart container, and the browser often never
+// shows that inside the sandboxed dashboard frame. Vega still computes each
+// bar's tooltip (from the spec's `tooltip` encoding above) and attaches the bar's
+// scenegraph item to its SVG node as `__data__`, the same lookup Vega's own
+// event handler uses. So: on mouse move, walk up from the hovered SVG node to
+// that item and draw its tooltip ourselves; drop the native title so there is
+// never a second tooltip.
+function VegaWithTooltip({ spec, rows }) {
+  const [tip, setTip] = useState(null); // { entries, x, y, flip }
+  const onMove = (e) => {
+    const box = e.currentTarget;
+    box.querySelectorAll("[title]").forEach((n) => n.removeAttribute("title"));
+    let el = e.target;
+    let item = null;
+    while (el && el !== box) {
+      if (el.__data__ && el.__data__.tooltip) {
+        item = el.__data__;
+        break;
+      }
+      el = el.parentNode;
+    }
+    if (!item) return setTip(null);
+    const r = box.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    setTip({ entries: Object.entries(item.tooltip), x, y: e.clientY - r.top, flip: x > r.width - 240 });
+  };
+  return (
+    <div style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={() => setTip(null)}>
+      <VegaChart spec={spec} data={rows} />
+      {tip ? (
+        <div
+          role="tooltip"
+          style={{
+            position: "absolute",
+            top: tip.y + 12,
+            left: tip.flip ? undefined : tip.x + 14,
+            right: tip.flip ? `calc(100% - ${tip.x - 14}px)` : undefined,
+            zIndex: 5,
+            pointerEvents: "none",
+            background: "#fff",
+            border: "1px solid #d1d5db",
+            borderRadius: 6,
+            boxShadow: "0 2px 8px rgba(0,0,0,.12)",
+            padding: "6px 9px",
+            fontSize: 12,
+            lineHeight: 1.5,
+            whiteSpace: "nowrap",
+            color: INK,
+          }}
+        >
+          {tip.entries.map(([k, v], i) =>
+            i === 0 ? (
+              <div key={k} style={{ fontWeight: 650 }}>{v}</div>
+            ) : (
+              <div key={k}>
+                <span style={{ color: MUTED }}>{k}:</span> <strong>{v}</strong>
+              </div>
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function Dashboard({ dashboard, givens }) {
   const q = useQuery({ query: "state_recall", givens });
   return (
     <Frame dashboard={dashboard} q={q}>
-      {(rows) => <VegaChart spec={spec} data={rows} />}
+      {(rows) => <VegaWithTooltip spec={spec} rows={rows} />}
     </Frame>
   );
 }
