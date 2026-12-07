@@ -1,0 +1,51 @@
+##! experimental.givens
+import "../semantic_model.malloy"
+import "../givens.malloy"
+
+// Shared INCLUDE (no # artifact, so it is not a dashboard of its own).
+// Imported by evaluation.malloy and the three recall_* dashboards so that
+// Rule B, and the recall-by-state view, are defined exactly once.
+//
+// Rule A comes straight from the model (rule_a_*). Rule B is rebuilt here with
+// a variable path-length cutoff ($RULE_B_MIN_MILES) using the model's exact
+// definition, so at the default of 10 mi it equals the model's rule_b_*.
+// Unknown EF ratings are excluded from every rule measure, as in the model.
+
+source: rule_eval is tornados_explore extend {
+  #" Rule B flag with an adjustable path cutoff: rating known and (EF2+ or path >= $RULE_B_MIN_MILES miles)
+  dimension: rule_b_flag_t is
+    has_known_rating and (magnitude >= 2 or (path_length_miles ?? 0) >= $RULE_B_MIN_MILES)
+
+  #" Tornadoes flagged by Rule B at the chosen cutoff (precision denominator)
+  measure: b_flagged is count() { where: rule_b_flag_t }
+  #" Rule B flags that had casualties (true positives)
+  measure: b_hits is count() { where: rule_b_flag_t and had_casualties }
+  #" Rule B precision at the chosen cutoff
+  measure: b_precision is b_hits / b_flagged
+  #" Rule B recall at the chosen cutoff (denominator: casualty_tornado_count)
+  measure: b_recall is b_hits / casualty_tornado_count
+  #" Rule B F1 at the chosen cutoff, same edge cases as the model's rule_b_f1
+  measure: b_f1 is
+    pick 0 when b_hits = 0 and b_flagged > 0 and casualty_tornado_count > 0
+    else 2 * b_precision * b_recall / (b_precision + b_recall)
+
+  #" Rule B recall for each state against the national benchmark. The benchmark
+  #" (national_recall) is Rule B's recall over ALL states in the query's filters,
+  #" computed with all() so it ignores the state grouping and the having: cutoff.
+  #" Only states with at least 30 rated casualty tornadoes are listed.
+  #" recall_rank ranks the listed states by recall (1 = best).
+  view: recall_by_state is {
+    group_by: state
+    aggregate:
+      casualty_n is casualty_tornado_count
+      hits is b_hits
+      recall is b_recall
+      national_recall is all(b_hits) / all(casualty_tornado_count)
+      vs_average is b_recall - all(b_hits) / all(casualty_tornado_count)
+      below_average is b_recall < all(b_hits) / all(casualty_tornado_count)
+    having: casualty_tornado_count >= 30
+    order_by: recall desc
+    #" 1 = highest recall among the listed states (after the 30-tornado cutoff); ties share a rank
+    calculate: recall_rank is rank()
+  }
+}

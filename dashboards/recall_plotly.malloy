@@ -1,0 +1,16 @@
+##! experimental.givens
+import "../semantic_model.malloy"
+import "../givens.malloy"
+import "./rule_eval.malloy"
+
+// Recall by state, drawn with Plotly (see recall_plotly.jsx).
+// recall_vega, recall_react and recall_plotly run the SAME query with the
+// SAME menus, so the three files differ only in how the chart is drawn.
+// The query, including the vs_average benchmark gap, lives in the shared
+// view rule_eval -> recall_by_state (dashboards/rule_eval.malloy).
+
+#" Rule B recall for each state vs the national benchmark, drawn with Plotly.
+# artifact { title="Recall by state · Plotly" }
+query: state_recall is rule_eval -> recall_by_state + {
+  where: event_year ~ $YEAR_RANGE
+}
