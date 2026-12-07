@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Controls, Given, VegaChart, useGiven, useQuery } from "@malloyyo/dashboard";
 
 // Recall by state, drawn with <VegaChart> (Vega-Lite).
@@ -77,10 +77,13 @@ function Frame({ dashboard, q, children }) {
   const { value: miles } = useGiven("RULE_B_MIN_MILES");
   const mi = miles != null && miles !== "" ? Number(miles) : 10;
   // recall_rank comes from Malloy; "3rd of 31" counts the states listed.
-  const rows = (q.rows ?? []).map((r, _i, all) => ({
-    ...r,
-    rank_label: `${ordinal(r.recall_rank)} of ${all.length}`,
-  }));
+  // Memoized so the chart gets the SAME array until the query result changes:
+  // a fresh array on every render makes the chart reload its data, which
+  // clears the hovered bar (and its tooltip) mid-hover.
+  const rows = useMemo(
+    () => (q.rows ?? []).map((r, _i, all) => ({ ...r, rank_label: `${ordinal(r.recall_rank)} of ${all.length}` })),
+    [q.rows],
+  );
   const national = rows[0]?.national_recall;
   return (
     <div style={{ maxWidth: 980, margin: "0 auto", padding: "20px 24px", fontFamily: "var(--dash-font)" }}>
@@ -112,7 +115,6 @@ function Frame({ dashboard, q, children }) {
 const spec = {
   width: "container",
   height: { step: 18 },
-  transform: [{ calculate: "datum.vs_average * 100", as: "vs_average_pts" }],
   layer: [
     {
       mark: { type: "bar", cornerRadiusEnd: 2 },
@@ -131,14 +133,14 @@ const spec = {
           scale: { domain: [false, true], range: [GRAY, ACCENT] },
           legend: null,
         },
+        // Every field here is a column returned by the state_recall query
+        // (see the recall_by_state view in rule_eval.malloy). Bars are Rule B.
         tooltip: [
           { field: "state", type: "nominal", title: "State" },
-          { field: "rank_label", type: "nominal", title: "Rank (by recall)" },
-          { field: "recall", type: "quantitative", title: "Recall", format: ".1%" },
-          { field: "vs_average_pts", type: "quantitative", title: "vs national (pts)", format: "+.1f" },
-          { field: "national_recall", type: "quantitative", title: "National recall", format: ".1%" },
-          { field: "casualty_n", type: "quantitative", title: "Casualty tornadoes (n)", format: "," },
-          { field: "hits", type: "quantitative", title: "Flagged by Rule B", format: "," },
+          { field: "rule_a_recall", type: "quantitative", title: "Rule A recall", format: ".1%" },
+          { field: "recall", type: "quantitative", title: "Rule B recall", format: ".1%" },
+          { field: "b_vs_a_pts", type: "quantitative", title: "Rule B vs Rule A (pts)", format: "+.1f" },
+          { field: "casualty_n", type: "quantitative", title: "n (casualty tornadoes)", format: "," },
         ],
       },
     },

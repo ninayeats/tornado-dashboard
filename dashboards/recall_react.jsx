@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Controls, Given, useGiven, useQuery } from "@malloyyo/dashboard";
 
 // Recall by state, drawn with plain React and useQuery (no chart library).
@@ -77,10 +77,13 @@ function Frame({ dashboard, q, children }) {
   const { value: miles } = useGiven("RULE_B_MIN_MILES");
   const mi = miles != null && miles !== "" ? Number(miles) : 10;
   // recall_rank comes from Malloy; "3rd of 31" counts the states listed.
-  const rows = (q.rows ?? []).map((r, _i, all) => ({
-    ...r,
-    rank_label: `${ordinal(r.recall_rank)} of ${all.length}`,
-  }));
+  // Memoized so the chart gets the SAME array until the query result changes:
+  // a fresh array on every render makes the chart reload its data, which
+  // clears the hovered bar (and its tooltip) mid-hover.
+  const rows = useMemo(
+    () => (q.rows ?? []).map((r, _i, all) => ({ ...r, rank_label: `${ordinal(r.recall_rank)} of ${all.length}` })),
+    [q.rows],
+  );
   const national = rows[0]?.national_recall;
   return (
     <div style={{ maxWidth: 980, margin: "0 auto", padding: "20px 24px", fontFamily: "var(--dash-font)" }}>

@@ -40,6 +40,10 @@ source: rule_eval is tornados_explore extend {
       casualty_n is casualty_tornado_count
       hits is b_hits
       recall is b_recall
+      #" Rule A recall in the state (Rule B's is `recall`)
+      rule_a_recall
+      #" Rule B recall minus Rule A recall, in percentage points (gap vs the other rule)
+      b_vs_a_pts is (b_recall - rule_a_recall) * 100
       national_recall is all(b_hits) / all(casualty_tornado_count)
       vs_average is b_recall - all(b_hits) / all(casualty_tornado_count)
       below_average is b_recall < all(b_hits) / all(casualty_tornado_count)
