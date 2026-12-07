@@ -14,6 +14,12 @@ given:
   # label="Years" range_min=1950 range_max=2022 suggest { query=year_suggest dimension=event_year }
   YEAR_RANGE :: filter<number> is f'[1950 to 2022]'
 
+  // Rule B's path-length cutoff, used only by dashboards/evaluation.malloy.
+  // At the default (10) the dashboard's Rule B matches the model's rule_b_*.
+  // range_min/range_max feed the single-thumb slider in evaluation.jsx.
+  # label="Rule B path threshold (mi)" range_min=1 range_max=40
+  RULE_B_MIN_MILES :: number is 10
+
 query: state_suggest is tornados_explore -> {
   where:
     ef_rating ~ $EF_RATINGS,
