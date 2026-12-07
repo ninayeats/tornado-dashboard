@@ -49,7 +49,23 @@ source: rule_eval is tornados_explore extend {
       below_average is b_recall < all(b_hits) / all(casualty_tornado_count)
     having: casualty_tornado_count >= 30
     order_by: recall desc
-    #" 1 = highest recall among the listed states (after the 30-tornado cutoff); ties share a rank
-    calculate: recall_rank is rank()
+    calculate:
+      #" 1 = highest recall among the listed states (after the 30-tornado cutoff); ties share a rank
+      recall_rank is rank()
+      #" Number of states listed (those with at least 30 rated casualty tornadoes)
+      states_listed is sum_window(1)
+      #" Rank as text for tooltips, e.g. '3rd of 31' (11th, 12th, 13th handled)
+      rank_label is concat(
+        rank()::string,
+        pick 'th' when rank() % 100 = 11
+        pick 'th' when rank() % 100 = 12
+        pick 'th' when rank() % 100 = 13
+        pick 'st' when rank() % 10 = 1
+        pick 'nd' when rank() % 10 = 2
+        pick 'rd' when rank() % 10 = 3
+        else 'th',
+        ' of ',
+        sum_window(1)::string
+      )
   }
 }

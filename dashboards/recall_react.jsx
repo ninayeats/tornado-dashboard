@@ -17,14 +17,6 @@ const int = (v) => (isNum(v) ? Math.round(v).toLocaleString("en-US") : "–");
 const signedPts = (v) =>
   !isNum(v) ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v * 100).toFixed(1)} pts`;
 
-// 1 -> "1st", 2 -> "2nd", 3 -> "3rd", 11 -> "11th", 22 -> "22nd"
-function ordinal(n) {
-  if (!isNum(n)) return "–";
-  const t = n % 100;
-  const s = t >= 11 && t <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] ?? "th");
-  return `${n}${s}`;
-}
-
 function actionTitle(rows) {
   const valid = rows.filter((r) => isNum(r.vs_average));
   if (!valid.length) return "No state has 30 or more rated casualty tornadoes in this selection";
@@ -76,14 +68,11 @@ function Legend({ national }) {
 function Frame({ dashboard, q, children }) {
   const { value: miles } = useGiven("RULE_B_MIN_MILES");
   const mi = miles != null && miles !== "" ? Number(miles) : 10;
-  // recall_rank comes from Malloy; "3rd of 31" counts the states listed.
+  // rank_label ("3rd of 31") and casualty_n come straight from the Malloy query.
   // Memoized so the chart gets the SAME array until the query result changes:
   // a fresh array on every render makes the chart reload its data, which
   // clears the hovered bar (and its tooltip) mid-hover.
-  const rows = useMemo(
-    () => (q.rows ?? []).map((r, _i, all) => ({ ...r, rank_label: `${ordinal(r.recall_rank)} of ${all.length}` })),
-    [q.rows],
-  );
+  const rows = useMemo(() => q.rows ?? [], [q.rows]);
   const national = rows[0]?.national_recall;
   return (
     <div style={{ maxWidth: 980, margin: "0 auto", padding: "20px 24px", fontFamily: "var(--dash-font)" }}>
