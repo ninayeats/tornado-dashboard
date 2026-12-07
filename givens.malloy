@@ -1,0 +1,42 @@
+##! experimental.givens
+import "semantic_model.malloy"
+
+// Dashboard filter menus. Each suggest query is filtered by the OTHER givens,
+// so picking a value in one menu narrows the options in the others.
+
+given:
+  # label="State" control=select suggest { query=state_suggest dimension=state }
+  STATE_PICK :: filter<string> is f''
+
+  # label="EF rating" control=multiselect suggest { query=ef_suggest dimension=ef_rating }
+  EF_RATINGS :: filter<string> is f''
+
+  # label="Years" range_min=1950 range_max=2022 suggest { query=year_suggest dimension=event_year }
+  YEAR_RANGE :: filter<number> is f'[1950 to 2022]'
+
+query: state_suggest is tornados_explore -> {
+  where:
+    ef_rating ~ $EF_RATINGS,
+    event_year ~ $YEAR_RANGE
+  group_by: state
+  order_by: state
+  limit: 500
+}
+
+query: ef_suggest is tornados_explore -> {
+  where:
+    state ~ $STATE_PICK,
+    event_year ~ $YEAR_RANGE
+  group_by: ef_rating
+  order_by: ef_rating
+  limit: 500
+}
+
+query: year_suggest is tornados_explore -> {
+  where:
+    state ~ $STATE_PICK,
+    ef_rating ~ $EF_RATINGS
+  group_by: event_year
+  order_by: event_year
+  limit: 500
+}

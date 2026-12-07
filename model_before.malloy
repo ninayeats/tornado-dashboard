@@ -1,0 +1,192 @@
+// U.S. tornadoes, 1950-2022 (NOAA SPC). Sources extracted from semantic_model.malloynb.
+
+#" Raw NOAA SPC tornado table, loaded from the local Parquet file in docs/
+source: tornados_raw is duckdb.table('docs/tornados.parquet')
+
+#" One row = one recorded U.S. tornado, 1950-2022, measures only, using raw column names
+source: tornados_v1 is tornados_raw extend {
+  primary_key: om
+
+  #" Number of recorded tornadoes
+  measure: tornado_count is count()
+
+  #" Tornadoes that killed at least one person
+  measure: deadly_count is count() { where: fat > 0 }
+
+  #" Tornadoes rated F/EF3 or higher (3, 4, or 5)
+  measure: strong_count is count() { where: mag = '3' or mag = '4' or mag = '5' }
+
+  #" Total deaths
+  # number="#,##0"
+  measure: total_fatalities is fat.sum()
+  #" Total injuries
+  # number="#,##0"
+  measure: total_injuries is inj.sum()
+  #" Average path length in miles
+  # number="#,##0.0"
+  measure: avg_path_miles is len.avg()
+  #" Share of tornadoes that killed at least one person
+  # percent
+  measure: pct_deadly is deadly_count / tornado_count
+  #" Share of tornadoes rated F/EF3 or higher
+  # percent
+  measure: pct_strong is strong_count / tornado_count
+}
+
+#" Raw table with cryptic columns renamed
+source: tornados_clean is tornados_raw extend {
+  rename: tornado_id is om
+  rename: state is st
+  rename: event_year is yr
+  rename: fatalities is fat
+  rename: injuries is inj
+  rename: path_miles is len
+  rename: path_width_yards is wid
+  rename: mag_raw is mag
+}
+
+#" One row = one recorded U.S. tornado, 1950-2022 (NOAA SPC)
+source: tornados is tornados_clean extend {
+  primary_key: tornado_id
+
+  #" True if the tornado killed at least one person
+  dimension: is_deadly is fatalities > 0
+
+  #" F/EF magnitude 0-5 as a number. Unknown values (-9 or NA) are null.
+  dimension: magnitude is
+    pick 0 when mag_raw = '0'
+    pick 1 when mag_raw = '1'
+    pick 2 when mag_raw = '2'
+    pick 3 when mag_raw = '3'
+    pick 4 when mag_raw = '4'
+    pick 5 when mag_raw = '5'
+    else null
+
+  #" Weak = magnitude 0-1, Strong = 2-3, Violent = 4-5, Unknown = missing
+  dimension: strength is
+    pick 'Unknown' when magnitude is null
+    pick 'Weak (0-1)' when magnitude <= 1
+    pick 'Strong (2-3)' when magnitude <= 3
+    else 'Violent (4-5)'
+
+  #" Decade the tornado occurred in (1950, 1960, ...)
+  dimension: decade is floor(event_year / 10) * 10
+
+  #" Number of recorded tornadoes
+  measure: tornado_count is count()
+
+  #" Tornadoes that killed at least one person (is_deadly)
+  measure: deadly_count is count() { where: is_deadly }
+
+  #" Tornadoes rated F/EF3 or higher
+  measure: strong_count is count() { where: magnitude >= 3 }
+
+  #" Total deaths
+  # number="#,##0"
+  measure: total_fatalities is fatalities.sum()
+  #" Total injuries
+  # number="#,##0"
+  measure: total_injuries is injuries.sum()
+  #" Average path length in miles
+  # number="#,##0.0"
+  measure: avg_path_miles is path_miles.avg()
+  #" Share of tornadoes that killed at least one person (fatalities > 0)
+  # percent
+  measure: pct_deadly is deadly_count / tornado_count
+  #" Share of tornadoes rated F/EF3 or higher
+  # percent
+  measure: pct_strong is strong_count / tornado_count
+}
+
+#" The refactored model plus saved views
+source: tornados_model is tornados extend {
+
+  #" Tornadoes and deaths per decade
+  # viz=line
+  view: by_decade is {
+    group_by: decade
+    aggregate: tornado_count, total_fatalities
+    order_by: decade
+  }
+
+  #" The 10 states with the most tornadoes
+  # viz=bar
+  view: top_states is {
+    group_by: state
+    aggregate: tornado_count
+    order_by: tornado_count desc
+    limit: 10
+  }
+
+  #" The 10 states with the most tornado deaths
+  # viz=bar
+  view: deadliest_states is {
+    group_by: state
+    aggregate: total_fatalities
+    order_by: total_fatalities desc
+    limit: 10
+  }
+
+  #" Tornadoes by month of the year (1 = January)
+  # viz=line
+  view: by_month is {
+    group_by: mo
+    aggregate: tornado_count
+    order_by: mo
+  }
+
+  #" How deadly and how long-tracked each strength bucket is
+  view: by_strength is {
+    group_by: strength
+    aggregate: tornado_count, pct_deadly, avg_path_miles
+    order_by: tornado_count desc
+  }
+}
+
+-- 4d. A saved view that nests other views
+source: tornados_dash is tornados_model extend {
+
+  #" Headline numbers plus decade, month and strength breakdowns
+  view: overview is {
+    aggregate: tornado_count, total_fatalities, pct_deadly
+    nest: by_decade
+    nest: by_month
+    nest: by_strength
+  }
+}
+
+#" Adds violent-tornado measures and a season dimension for exploring
+source: tornados_explore is tornados_model extend {
+
+  #" Tornadoes rated 4 or 5 on the magnitude scale
+  measure: violent_count is count() { where: magnitude >= 4 }
+
+  #" Share of tornadoes rated 4 or 5
+  # percent
+  measure: pct_violent is violent_count / tornado_count
+  #" Season from month: Winter = Dec-Feb, Spring = Mar-May, Summer = Jun-Aug, Fall = Sep-Nov
+  dimension: season is
+    pick 'Winter' when mo = 12 or mo <= 2
+    pick 'Spring' when mo <= 5
+    pick 'Summer' when mo <= 8
+    else 'Fall'
+
+  #" F/EF rating as a label, EF0-EF5. Unknown magnitudes (-9, NA or missing) are 'Unknown'.
+  # label="EF rating"
+  dimension: ef_rating is
+    pick 'EF0' when mag_raw = '0'
+    pick 'EF1' when mag_raw = '1'
+    pick 'EF2' when mag_raw = '2'
+    pick 'EF3' when mag_raw = '3'
+    pick 'EF4' when mag_raw = '4'
+    pick 'EF5' when mag_raw = '5'
+    else 'Unknown'
+
+  #" Tornadoes per year
+  # viz=line { x=event_year y=tornado_count }
+  view: by_year is {
+    group_by: event_year
+    aggregate: tornado_count
+    order_by: event_year
+  }
+}

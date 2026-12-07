@@ -1,0 +1,295 @@
+##! experimental.access_modifiers
+
+// U.S. tornadoes, 1950-2022 (NOAA SPC). Sources extracted from semantic_model.malloynb.
+// The pre-access-modifier version of this file is kept in model_before.malloy.
+
+#" Raw NOAA SPC tornado table with its original cryptic column names, for debugging only; use tornados_explore instead.
+source: tornados_raw is duckdb.table('docs/tornados.parquet')
+
+#" U.S. tornadoes 1950-2022: counts, deaths and injuries by state, year, month and EF rating, plus Rule A vs Rule B casualty-flagging precision, recall and F1.
+#(agent) One row = one recorded tornado (NOAA SPC); `tornado_count` counts rows. There is no primary key: SPC restarts `om` each year, so it is not unique.
+#(agent) "Casualty" always means inj + fat > 0 (killed OR injured), i.e. `had_casualties`. "Deadly" means fat > 0 only. Raw SPC columns (om, mag, inj, fat, len, wid, codes) are internal: use the public dimensions.
+#(agent) mag = -9 means the EF rating is unknown (stored as 'NA' in this file): `magnitude` is null, `ef_rating` is 'Unknown', `has_known_rating` is false. These tornadoes are excluded from casualty_rate and from every rule_* measure, but are still counted by tornado_count, total_fatalities and total_injuries.
+#(agent) Rule A flags EF2+ tornadoes. Rule B flags EF2+ tornadoes OR any tornado with a path of 10 miles or more. Always use the rule_* measures (rule_a_precision, rule_a_recall, rule_a_f1, rule_b_*) for precision, recall and F1; never compute your own from counts or dimensions.
+source: tornados_explore is duckdb.table('docs/tornados.parquet') extend {
+
+  // ---------- Cleaned-up public dimensions ----------
+
+  #" Two-letter state abbreviation where the tornado was recorded (raw column st)
+  dimension: state is st
+
+  #" Calendar year of the tornado, 1950-2022 (raw column yr)
+  dimension: event_year is yr
+
+  #" Month of the tornado as a number, 1 = January ... 12 = December (raw column mo)
+  dimension: month_num is mo
+
+  #" Date of the tornado, local time (raw column date)
+  dimension: event_date is `date`
+
+  #" Decade the tornado occurred in (1950, 1960, ...)
+  dimension: decade is floor(yr / 10) * 10
+
+  #" F/EF rating 0-5 as a number. Null when the rating is unknown: SPC code -9, stored as 'NA' in this file.
+  dimension: magnitude is
+    pick 0 when mag = '0'
+    pick 1 when mag = '1'
+    pick 2 when mag = '2'
+    pick 3 when mag = '3'
+    pick 4 when mag = '4'
+    pick 5 when mag = '5'
+    else null
+
+  #" True when the F/EF rating is known (0-5); false for -9 / 'NA' (unknown rating)
+  dimension: has_known_rating is magnitude is not null
+
+  #" F/EF rating as a label, EF0-EF5. Unknown ratings (-9, 'NA' or missing) are 'Unknown'.
+  # label="EF rating"
+  dimension: ef_rating is
+    pick 'EF0' when mag = '0'
+    pick 'EF1' when mag = '1'
+    pick 'EF2' when mag = '2'
+    pick 'EF3' when mag = '3'
+    pick 'EF4' when mag = '4'
+    pick 'EF5' when mag = '5'
+    else 'Unknown'
+
+  #" Weak = EF0-1, Strong = EF2-3, Violent = EF4-5, Unknown = rating -9 / 'NA'
+  dimension: strength is
+    pick 'Unknown' when magnitude is null
+    pick 'Weak (0-1)' when magnitude <= 1
+    pick 'Strong (2-3)' when magnitude <= 3
+    else 'Violent (4-5)'
+
+  #" Number of people killed by this tornado (raw column fat; missing counts as 0)
+  dimension: fatalities is fat ?? 0
+
+  #" Number of people injured by this tornado (raw column inj; missing counts as 0)
+  dimension: injuries is inj ?? 0
+
+  #" People killed plus people injured by this tornado (inj + fat, missing counts as 0)
+  dimension: casualties is (inj ?? 0) + (fat ?? 0)
+
+  #" True if the tornado killed at least one person (fat > 0)
+  dimension: is_deadly is (fat ?? 0) > 0
+
+  #" The outcome: true if the tornado killed or injured anyone (inj + fat > 0)
+  dimension: had_casualties is (inj ?? 0) + (fat ?? 0) > 0
+
+  #" Path length in miles (raw column len). 0 means very short or not recorded.
+  dimension: path_length_miles is len
+
+  #" Maximum path width in yards (raw column wid). 0 means not recorded.
+  dimension: path_width_yards is wid
+
+  #" Rule A flag: rating known and EF2 or higher. Always false when the rating is unknown (-9 / 'NA').
+  dimension: rule_a_flag is has_known_rating and magnitude >= 2
+
+  #" Rule B flag: rating known and (EF2 or higher OR path length >= 10 miles). Always false when the rating is unknown.
+  dimension: rule_b_flag is has_known_rating and (magnitude >= 2 or (len ?? 0) >= 10)
+
+  // ---------- Measures ----------
+
+  #" Number of tornadoes: all rows, including unknown ratings
+  measure: tornado_count is count()
+
+  #" Tornadoes that killed at least one person (fat > 0), all ratings
+  measure: deadly_count is count() { where: is_deadly }
+
+  #" Tornadoes rated F/EF3 or higher (unknown ratings excluded)
+  measure: strong_count is count() { where: magnitude >= 3 }
+
+  #" Sum of fat over all rows (all ratings, including unknown)
+  # number="#,##0"
+  measure: total_fatalities is fat.sum()
+
+  #" Sum of inj over all rows (all ratings, including unknown)
+  # number="#,##0"
+  measure: total_injuries is inj.sum()
+
+  #" Average path length in miles over all rows (zero-length paths included)
+  # number="#,##0.0"
+  measure: avg_path_miles is len.avg()
+
+  #" deadly_count / tornado_count: share of all tornadoes that killed at least one person
+  # percent
+  measure: pct_deadly is deadly_count / tornado_count
+
+  #" strong_count / tornado_count: share of all tornadoes (unknown ratings in the denominator) rated EF3+
+  # percent
+  measure: pct_strong is strong_count / tornado_count
+
+  #" Tornadoes with a known EF rating (mag 0-5); excludes -9 / 'NA'. Denominator of casualty_rate.
+  # number="#,##0"
+  measure: rated_tornado_count is count() { where: has_known_rating }
+
+  #" Tornadoes with a known EF rating and inj + fat > 0. Denominator of both recall measures.
+  # number="#,##0"
+  measure: casualty_tornado_count is count() { where: has_known_rating and had_casualties }
+
+  #" Tornadoes with inj + fat > 0 ÷ tornadoes with a known EF rating. Both counts leave out mag = -9 / 'NA'. Null if no rated tornadoes.
+  # percent
+  measure: casualty_rate is casualty_tornado_count / rated_tornado_count
+
+  #" Tornadoes flagged by Rule A (known rating, EF2+). Denominator of rule_a_precision.
+  # number="#,##0"
+  measure: rule_a_flagged_count is count() { where: rule_a_flag }
+
+  #" Tornadoes flagged by Rule A that had casualties (inj + fat > 0): Rule A's true positives
+  # number="#,##0"
+  measure: rule_a_hit_count is count() { where: rule_a_flag and had_casualties }
+
+  #" Tornadoes flagged by Rule B (known rating, EF2+ or path >= 10 mi). Denominator of rule_b_precision.
+  # number="#,##0"
+  measure: rule_b_flagged_count is count() { where: rule_b_flag }
+
+  #" Tornadoes flagged by Rule B that had casualties (inj + fat > 0): Rule B's true positives
+  # number="#,##0"
+  measure: rule_b_hit_count is count() { where: rule_b_flag and had_casualties }
+
+  #" Rule A precision = flagged by Rule A and had casualties ÷ all flagged by Rule A (EF2+). Unknown ratings excluded. Null if nothing flagged.
+  # percent
+  measure: rule_a_precision is rule_a_hit_count / rule_a_flagged_count
+
+  #" Rule A recall = flagged by Rule A and had casualties ÷ all known-rating tornadoes with inj + fat > 0. Null if there are no casualty tornadoes.
+  # percent
+  measure: rule_a_recall is rule_a_hit_count / casualty_tornado_count
+
+  #" Rule B precision = flagged by Rule B and had casualties ÷ all flagged by Rule B (EF2+ or path >= 10 mi). Unknown ratings excluded. Null if nothing flagged.
+  # percent
+  measure: rule_b_precision is rule_b_hit_count / rule_b_flagged_count
+
+  #" Rule B recall = flagged by Rule B and had casualties ÷ all known-rating tornadoes with inj + fat > 0. Null if there are no casualty tornadoes.
+  # percent
+  measure: rule_b_recall is rule_b_hit_count / casualty_tornado_count
+
+  #" Rule A F1 = 2 × P × R ÷ (P + R) using rule_a_precision and rule_a_recall. 0 when there are flags and casualty tornadoes but no hits (P + R = 0); null when nothing is flagged or there are no casualty tornadoes.
+  # number="0.000"
+  measure: rule_a_f1 is
+    pick 0 when rule_a_hit_count = 0 and rule_a_flagged_count > 0 and casualty_tornado_count > 0
+    else 2 * rule_a_precision * rule_a_recall / (rule_a_precision + rule_a_recall)
+
+  #" Rule B F1 = 2 × P × R ÷ (P + R) using rule_b_precision and rule_b_recall. 0 when there are flags and casualty tornadoes but no hits (P + R = 0); null when nothing is flagged or there are no casualty tornadoes.
+  # number="0.000"
+  measure: rule_b_f1 is
+    pick 0 when rule_b_hit_count = 0 and rule_b_flagged_count > 0 and casualty_tornado_count > 0
+    else 2 * rule_b_precision * rule_b_recall / (rule_b_precision + rule_b_recall)
+
+  // ---------- Exploration extras ----------
+
+  #" Tornadoes rated EF4 or EF5 (unknown ratings excluded)
+  measure: violent_count is count() { where: magnitude >= 4 }
+
+  #" violent_count / tornado_count: share of all tornadoes rated EF4 or EF5
+  # percent
+  measure: pct_violent is violent_count / tornado_count
+
+  #" Season from month: Winter = Dec-Feb, Spring = Mar-May, Summer = Jun-Aug, Fall = Sep-Nov
+  dimension: season is
+    pick 'Winter' when month_num = 12 or month_num <= 2
+    pick 'Spring' when month_num <= 5
+    pick 'Summer' when month_num <= 8
+    else 'Fall'
+
+  #" Tornadoes per year
+  # viz=line { x=event_year y=tornado_count }
+  view: by_year is {
+    group_by: event_year
+    aggregate: tornado_count
+    order_by: event_year
+  }
+
+  #" Rule A vs Rule B: precision, recall and F1 over all rated tornadoes
+  view: rule_comparison is {
+    aggregate:
+      casualty_tornado_count
+      rule_a_flagged_count, rule_a_precision, rule_a_recall, rule_a_f1
+      rule_b_flagged_count, rule_b_precision, rule_b_recall, rule_b_f1
+  }
+
+  #" Rule A vs Rule B precision, recall and F1 for each decade
+  view: rules_by_decade is {
+    group_by: decade
+    aggregate:
+      casualty_rate
+      rule_a_precision, rule_a_recall, rule_a_f1
+      rule_b_precision, rule_b_recall, rule_b_f1
+    order_by: decade
+  }
+
+  // ---------- Saved views ----------
+
+  #" Tornadoes and deaths per decade
+  # viz=line
+  view: by_decade is {
+    group_by: decade
+    aggregate: tornado_count, total_fatalities
+    order_by: decade
+  }
+
+  #" The 10 states with the most tornadoes
+  # viz=bar
+  view: top_states is {
+    group_by: state
+    aggregate: tornado_count
+    order_by: tornado_count desc
+    limit: 10
+  }
+
+  #" The 10 states with the most tornado deaths
+  # viz=bar
+  view: deadliest_states is {
+    group_by: state
+    aggregate: total_fatalities
+    order_by: total_fatalities desc
+    limit: 10
+  }
+
+  #" Tornadoes by month of the year (1 = January)
+  # viz=line
+  view: by_month is {
+    group_by: month_num
+    aggregate: tornado_count
+    order_by: month_num
+  }
+
+  #" How deadly and how long-tracked each strength bucket is
+  view: by_strength is {
+    group_by: strength
+    aggregate: tornado_count, pct_deadly, avg_path_miles
+    order_by: tornado_count desc
+  }
+} include {
+  public:
+    state, event_year, month_num, event_date, decade,
+    magnitude, has_known_rating, ef_rating, strength,
+    fatalities, injuries, casualties, is_deadly, had_casualties,
+    path_length_miles, path_width_yards,
+    rule_a_flag, rule_b_flag,
+    tornado_count, deadly_count, strong_count,
+    total_fatalities, total_injuries, avg_path_miles, pct_deadly, pct_strong,
+    rated_tornado_count, casualty_tornado_count, casualty_rate,
+    rule_a_flagged_count, rule_a_hit_count, rule_b_flagged_count, rule_b_hit_count,
+    rule_a_precision, rule_a_recall, rule_a_f1,
+    rule_b_precision, rule_b_recall, rule_b_f1,
+    violent_count, pct_violent, season,
+    by_decade, top_states, deadliest_states, by_month, by_strength,
+    by_year, rule_comparison, rules_by_decade
+  internal:
+    om, mag, inj, fat, len, wid,
+    st, yr, mo, dy, `date`, time, tz, datetime_utc,
+    stf, loss, slat, slon, elat, elon, ns, sn, f1, f2, f3, f4, fc
+}
+
+#" One-call overview: headline numbers with decade, month and strength breakdowns nested.
+source: tornados_dash is tornados_explore extend {
+
+  #" Headline numbers plus decade, month and strength breakdowns
+  view: overview is {
+    aggregate: tornado_count, total_fatalities, pct_deadly
+    nest: by_decade
+    nest: by_month
+    nest: by_strength
+  }
+}
+

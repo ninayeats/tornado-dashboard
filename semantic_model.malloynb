@@ -1,0 +1,395 @@
+>>>markdown
+#U.S. Tornadoes, 1950–2022: a semantic model
+
+What the data is: A record of tornadoes reported across the United States from 1950 to 2022, with each tornado's date, state, magnitude, injuries, fatalities, path length and width, and start and end coordinates.
+
+Where it's from: The NOAA National Weather Service Storm Prediction Center (SPC). The original file is at https://www.spc.noaa.gov/wcm/data/1950-2022_actual_tornadoes.csv. 
+I converted it to Parquet and hosted it on Hugging Face: https://huggingface.co/datasets/ninayeats25/tornados/resolve/main/tornados.parquet?download=true
+
+What one row means: One row = one recorded tornado (or tornado track), with its date, state, magnitude, casualties, and path length.
+
+Magnitude uses the Fujita (F) scale before 2007 and the Enhanced Fujita (EF) scale from 2007 on, both rated 0 to 5. Some tornadoes have an unknown magnitude (marked -9 or NA).
+>>>malloy
+#" Raw NOAA SPC tornado table, loaded from the local Parquet file in docs/
+source: tornados_raw is duckdb.table('docs/tornados.parquet')
+run: tornados_raw -> { select: om, yr, mo, dy, st, mag, inj, fat, len, wid; limit: 10 }
+>>>markdown
+##Before refactoring:
+Plain queries against the raw table, with every calculation typed out in full.
+>>>malloy
+-- 1. Which states have the most tornadoes?
+run: tornados_raw -> {
+  group_by: st
+  aggregate: tornado_count is count()
+  order_by: tornado_count desc
+  limit: 10
+}
+>>>malloy
+-- 2. What share of tornadoes are deadly?
+run: tornados_raw -> {
+  aggregate:
+    tornado_count is count()
+    deadly_count is count() { where: fat > 0 }
+    pct_deadly is count() { where: fat > 0 } / count()
+}
+>>>malloy
+-- 3. Fatalities and tornadoes per decade
+run: tornados_raw -> {
+  group_by: decade is floor(yr / 10) * 10
+  aggregate:
+    tornado_count is count()
+    total_fatalities is fat.sum()
+  order_by: decade
+}
+>>>malloy
+-- 4. Strong tornadoes (Magnitude 3+) by state
+run: tornados_raw -> {
+  group_by: st
+  aggregate:
+    strong_count is count() { where: mag = '3' or mag = '4' or mag = '5' }
+    pct_strong is count() { where: mag = '3' or mag = '4' or mag = '5' } / count()
+  order_by: strong_count desc
+  limit: 10
+}
+>>>malloy
+-- 5. Average path length and injuries by magnitude
+run: tornados_raw -> {
+  group_by: mag
+  aggregate:
+    tornado_count is count()
+    avg_path_miles is len.avg()
+    total_injuries is inj.sum()
+  order_by: mag
+}
+>>>markdown
+Expressions I repeated:
+| Expression | Kind | How many times I typed it |
+|---|---|---|
+| `count()` | aggregate | 7 (and 4 more inside `pct_deadly` and `pct_strong`) |
+| `count() { where: fat > 0 } / count()` | aggregate | 1 (the deadly share) |
+| `count() { where: mag = '3' or mag = '4' or mag = '5' }` | aggregate | 2 |
+| `fat.sum()` | aggregate | 1 |
+| `len.avg()` | aggregate | 1 |
+| `fat > 0` | row-level test | 2 (inside the aggregates) |
+| `mag = '3' or mag = '4' or mag = '5'` | row-level test | 2 (inside the aggregates) |
+| `floor(yr / 10) * 10` | row-level calculation | 1 |
+>>>markdown
+##Step 1: Measures
+Each repeated aggregate from the "before" queries becomes a named measure. Magnitude is stored as text (with some `NA` values), so the strong-tornado filter compares to '3', '4', and '5'.
+>>>malloy
+#" One row = one recorded U.S. tornado, 1950-2022, measures only, using raw column names
+source: tornados_v1 is tornados_raw extend {
+  primary_key: om
+
+  #" Number of recorded tornadoes
+  measure: tornado_count is count()
+
+  #" Tornadoes that killed at least one person
+  measure: deadly_count is count() { where: fat > 0 }
+
+  #" Tornadoes rated F/EF3 or higher (3, 4, or 5)
+  measure: strong_count is count() { where: mag = '3' or mag = '4' or mag = '5' }
+
+  #" Total deaths
+  measure: total_fatalities is fat.sum() # number="#,##0"
+
+  #" Total injuries
+  measure: total_injuries is inj.sum() # number="#,##0"
+
+  #" Average path length in miles
+  measure: avg_path_miles is len.avg() # number="#,##0.0"
+
+  #" Share of tornadoes that killed at least one person
+  measure: pct_deadly is deadly_count / tornado_count # percent
+
+  #" Share of tornadoes rated F/EF3 or higher
+  measure: pct_strong is strong_count / tornado_count # percent
+}
+>>>malloy
+-- Re-run "before" query 2 with the new measures
+run: tornados_v1 -> {
+  aggregate: tornado_count, deadly_count, pct_deadly
+}
+>>>markdown
+The numbers match "before" query 2: same tornado count, same deadly count, same percentage.
+>>>malloy
+-- Re-run "before" query 4 with the new measures
+run: tornados_v1 -> {
+  group_by: st
+  aggregate: strong_count, pct_strong
+  order_by: strong_count desc
+  limit: 10
+}
+>>>markdown
+The numbers match "before" query 4: the same ten states with the same strong-tornado counts and percentages.
+>>>markdown
+##Step 2: Dimensions
+I rename cryptic columns, add an `is_deadly` boolean, turn the text magnitude into a clean number, bucket it with `pick`, and add a decade.
+>>>malloy
+#" Raw table with cryptic columns renamed
+source: tornados_clean is tornados_raw extend {
+  rename: tornado_id is om
+  rename: state is st
+  rename: event_year is yr
+  rename: fatalities is fat
+  rename: injuries is inj
+  rename: path_miles is len
+  rename: path_width_yards is wid
+  rename: mag_raw is mag
+}
+>>>malloy
+#" One row = one recorded U.S. tornado, 1950-2022 (NOAA SPC)
+source: tornados is tornados_clean extend {
+  primary_key: tornado_id
+
+  #" True if the tornado killed at least one person
+  dimension: is_deadly is fatalities > 0
+
+  #" F/EF magnitude 0-5 as a number. Unknown values (-9 or NA) are null.
+  dimension: magnitude is
+    pick 0 when mag_raw = '0'
+    pick 1 when mag_raw = '1'
+    pick 2 when mag_raw = '2'
+    pick 3 when mag_raw = '3'
+    pick 4 when mag_raw = '4'
+    pick 5 when mag_raw = '5'
+    else null
+
+  #" Weak = magnitude 0-1, Strong = 2-3, Violent = 4-5, Unknown = missing
+  dimension: strength is
+    pick 'Unknown' when magnitude is null
+    pick 'Weak (0-1)' when magnitude <= 1
+    pick 'Strong (2-3)' when magnitude <= 3
+    else 'Violent (4-5)'
+
+  #" Decade the tornado occurred in (1950, 1960, ...)
+  dimension: decade is floor(event_year / 10) * 10
+
+  #" Number of recorded tornadoes
+  measure: tornado_count is count()
+
+  #" Tornadoes that killed at least one person (is_deadly)
+  measure: deadly_count is count() { where: is_deadly }
+
+  #" Tornadoes rated F/EF3 or higher
+  measure: strong_count is count() { where: magnitude >= 3 }
+
+  #" Total deaths
+  measure: total_fatalities is fatalities.sum() # number="#,##0"
+
+  #" Total injuries
+  measure: total_injuries is injuries.sum() # number="#,##0"
+
+  #" Average path length in miles
+  measure: avg_path_miles is path_miles.avg() # number="#,##0.0"
+
+  #" Share of tornadoes that killed at least one person (fatalities > 0)
+  measure: pct_deadly is deadly_count / tornado_count # percent
+
+  #" Share of tornadoes rated F/EF3 or higher
+  measure: pct_strong is strong_count / tornado_count # percent
+}
+>>>malloy
+-- Re-run "before" query 3 using the decade dimension
+run: tornados -> {
+  group_by: decade
+  aggregate: tornado_count, total_fatalities
+  order_by: decade
+}
+>>>markdown
+The numbers match "before" query 3: same tornado counts and fatality totals for every decade.
+>>>malloy
+-- Re-run "before" query 4 using the renamed state field
+run: tornados -> {
+  group_by: state
+  aggregate: strong_count, pct_strong
+  order_by: strong_count desc
+  limit: 10
+}
+>>>markdown
+The numbers match "before" query 4: the same ten states with the same strong-tornado counts and percentages.
+>>>malloy
+-- New: a query only the new dimensions make possible
+run: tornados -> {
+  group_by: strength
+  aggregate: tornado_count, pct_deadly, avg_path_miles
+}
+>>>markdown
+##Step 3: Views
+Each view is a small saved query inside the source: one `group_by`, a few measures, a sort, and a limit where needed. Four have chart tags.
+>>>malloy
+#" The refactored model plus saved views
+source: tornados_model is tornados extend {
+
+  #" Tornadoes and deaths per decade
+  # line_chart
+  view: by_decade is {
+    group_by: decade
+    aggregate: tornado_count, total_fatalities
+    order_by: decade
+  }
+
+  #" The 10 states with the most tornadoes
+  # bar_chart
+  view: top_states is {
+    group_by: state
+    aggregate: tornado_count
+    order_by: tornado_count desc
+    limit: 10
+  }
+
+  #" The 10 states with the most tornado deaths
+  # bar_chart
+  view: deadliest_states is {
+    group_by: state
+    aggregate: total_fatalities
+    order_by: total_fatalities desc
+    limit: 10
+  }
+
+  #" Tornadoes by month of the year (1 = January)
+  # line_chart
+  view: by_month is {
+    group_by: mo
+    aggregate: tornado_count
+    order_by: mo
+  }
+
+  #" How deadly and how long-tracked each strength bucket is
+  view: by_strength is {
+    group_by: strength
+    aggregate: tornado_count, pct_deadly, avg_path_miles
+    order_by: tornado_count desc
+  }
+}
+>>>malloy
+run: tornados_model -> by_decade
+>>>malloy
+run: tornados_model -> top_states
+>>>malloy
+run: tornados_model -> deadliest_states
+>>>malloy
+run: tornados_model -> by_month
+>>>malloy
+run: tornados_model -> by_strength
+>>>markdown
+##Step 4: Nesting
+Nested queries put a small result inside each row of a bigger one. Each query below nests at least one charted view from my model.
+>>>malloy
+-- 4a. Profile: strength buckets
+run: tornados_model -> {
+  group_by: strength
+  aggregate: tornado_count, pct_deadly, avg_path_miles
+  order_by: tornado_count desc
+  nest: by_decade
+  nest: by_month
+}
+>>>markdown
+This profiles each strength bucket (Weak, Strong, Violent, Unknown) with its tornado count, share that were deadly, and average path length. Under each bucket are two charts: tornadoes per decade and tornadoes by month.
+>>>malloy
+-- 4b. Refined views inside a nest
+run: tornados_model -> {
+  group_by: decade
+  aggregate: tornado_count, total_fatalities
+  order_by: decade
+  nest: top3_states is top_states + { limit: 3 }
+  nest: violent_by_month is by_month + { where: strength = 'Violent (4-5)' }
+}
+>>>markdown
+For each decade, this shows the tornado count and deaths. Below that is a bar chart of that decade's top 3 states (`top_states` refined with `limit: 3`) and a line chart of violent tornadoes by month (`by_month` refined with a `where`).
+>>>malloy
+-- 4c. Dashboard
+# dashboard
+run: tornados_model -> {
+  aggregate: tornado_count, total_fatalities, total_injuries, pct_deadly
+  nest: by_decade
+  nest: top_states
+  nest: deadliest_states
+  nest: by_month
+}
+>>>markdown
+This dashboard puts the key measures (tornadoes, deaths, injuries, share deadly) at the top as KPI cards. Below are four chart tiles: tornadoes per decade, the top states by tornadoes, the top states by deaths, and tornadoes by month.
+>>>malloy
+-- 4d. A saved view that nests other views
+source: tornados_dash is tornados_model extend {
+
+  #" Headline numbers plus decade, month and strength breakdowns
+  view: overview is {
+    aggregate: tornado_count, total_fatalities, pct_deadly
+    nest: by_decade
+    nest: by_month
+    nest: by_strength
+  }
+}
+>>>malloy
+run: tornados_dash -> overview + { where: state = 'OK' }
+>>>markdown
+`overview` is a saved view that nests three other views. Here it runs with a filter for Oklahoma, so every number and chart covers only Oklahoma tornadoes. Change `'OK'` to any state code to compare.
+>>>markdown
+##Exploring with my model
+Three new questions I didn't ask in the "before" queries. To support them I add a few fields to the model.
+>>>malloy
+#" Adds violent-tornado measures and a season dimension for exploring
+source: tornados_explore is tornados_model extend {
+
+  #" Tornadoes rated 4 or 5 on the magnitude scale
+  measure: violent_count is count() { where: magnitude >= 4 }
+
+  #" Share of tornadoes rated 4 or 5
+  measure: pct_violent is violent_count / tornado_count # percent
+
+  #" Season from month: Winter = Dec-Feb, Spring = Mar-May, Summer = Jun-Aug, Fall = Sep-Nov
+  dimension: season is
+    pick 'Winter' when mo = 12 or mo <= 2
+    pick 'Spring' when mo <= 5
+    pick 'Summer' when mo <= 8
+    else 'Fall'
+}
+>>>markdown
+###Question 1: Which states have the highest share of violent tornadoes?
+Counts favor big states, so I rescale to a share. I only keep states with at least 100 tornadoes so a state with 3 tornadoes can't top the list.
+>>>malloy
+# bar_chart
+run: tornados_explore -> {
+  group_by: state
+  aggregate: pct_violent, violent_count, tornado_count
+  having: tornado_count >= 100
+  order_by: pct_violent desc
+  limit: 10
+}
+>>>markdown
+Tennessee has the highest share of violent tornadoes at about 2.2%, ahead of Indiana (1.8%) and Alabama (1.7%). Violent tornadoes are rare everywhere, with even the top state under 2.5%. Connecticut appearing is likely a small-sample effect, since it only just clears the 100-tornado cutoff.
+>>>markdown
+###Question 2: Which years were the deadliest?
+Totals per year make peaks and outliers easy to spot.
+>>>malloy
+# bar_chart
+run: tornados_explore -> {
+  group_by: event_year
+  aggregate: total_fatalities, tornado_count
+  order_by: total_fatalities desc
+  limit: 10
+}
+>>>markdown
+2011 was the deadliest year in the dataset, with about 550 deaths, followed closely by 1953 at about 520. 2011 was also one of the busiest years for tornadoes (1,691, second only to 2004), so it was both frequent and deadly. What surprised me is that high counts don’t mean high deaths: 2004 had the most tornadoes (1,817) but only 35 deaths. After those two, deaths drop sharply, and eight of the top ten years are from before 1975. After those two, deaths drop sharply, and eight of the top ten years are from before 1975.
+>>>markdown
+###Question 3: Do tornadoes differ by season?
+I contrast the four seasons on how many tornadoes there were, how many were deadly, and how many were strong.
+>>>malloy
+# bar_chart
+run: tornados_explore -> {
+  group_by: season
+  aggregate: tornado_count, pct_deadly, pct_strong
+  order_by: tornado_count desc
+}
+>>>malloy
+run: tornados_explore -> {
+  group_by: season
+  aggregate: tornado_count, strong_count, pct_strong
+  order_by: pct_strong desc
+}
+>>>markdown
+Spring has the most tornadoes (29,592), followed by summer (24,470). But the most common seasons aren’t the most dangerous. Winter has the fewest tornadoes, yet the highest share of strong ones (6.35%). Summer is the opposite: lots of tornadoes, but the lowest shares of strong (2.68%) ones. What surprised me is that winter, with only 5,588 tornadoes, has the highest share of strong tornadoes.
+>>>markdown
+##What I learned:
+Building a semantic model changed how I write queries. Instead of retyping filters and calculations in every query, I define them once as measures and dimensions, then reuse them. What surprised me most was how much shorter and more readable my queries became: a question that once took a long block of code now takes a few lines, and the same fields work in views, nested charts, and dashboards. Next time I would plan my dimensions and measures earlier, since each one I added opened up new questions.

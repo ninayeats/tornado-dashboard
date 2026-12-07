@@ -1,0 +1,92 @@
+##! experimental.givens
+import "../semantic_model.malloy"
+import "../givens.malloy"
+
+// Each chart defines its own output fields (`tornadoes is tornado_count`, ...)
+// instead of referencing the model fields directly. Charts that share a field
+// are linked by the renderer: hovering one draws a dashed reference line on the
+// others and fades their non-matching bars. Distinct fields keep each chart
+// independent, and give every axis a readable label.
+
+#" U.S. tornadoes at a glance: how many, how deadly, where and when.
+# artifact { title="U.S. Tornado Overview" } dashboard { columns=4 }
+query: overview is tornados_explore -> {
+  where:
+    state ~ $STATE_PICK,
+    ef_rating ~ $EF_RATINGS,
+    event_year ~ $YEAR_RANGE
+  # colspan=1
+  aggregate:
+    # label="Tornadoes"
+    tornado_count
+    # label="Fatalities"
+    total_fatalities
+    # label="Injuries"
+    total_injuries
+    # label="Avg path (mi)"
+    avg_path_miles
+  # colspan=2
+  nest:
+    # break
+    # viz=line { x=trend_year y=tornadoes zero_baseline=true } label="Tornadoes per year"
+    tornadoes_per_year is {
+      group_by:
+        # label="Year" number="0"
+        trend_year is event_year
+      aggregate:
+        # label="Tornadoes" number="#,##0"
+        tornadoes is tornado_count
+      order_by: trend_year
+    }
+
+    # viz=line { x=month_name y=tornadoes zero_baseline=true } label="Tornadoes by month"
+    tornadoes_by_month is {
+      group_by:
+        # label="Month"
+        month_name is
+          pick 'Jan' when month_num = 1
+          pick 'Feb' when month_num = 2
+          pick 'Mar' when month_num = 3
+          pick 'Apr' when month_num = 4
+          pick 'May' when month_num = 5
+          pick 'Jun' when month_num = 6
+          pick 'Jul' when month_num = 7
+          pick 'Aug' when month_num = 8
+          pick 'Sep' when month_num = 9
+          pick 'Oct' when month_num = 10
+          pick 'Nov' when month_num = 11
+          pick 'Dec' when month_num = 12
+          else null
+      aggregate:
+        # label="Tornadoes" number="#,##0"
+        tornadoes is tornado_count
+        // Sort key as a MEASURE so it can never become a chart channel.
+        # hidden
+        month_order is min(month_num)
+      order_by: month_order
+    }
+
+    # viz=bar { x=state_code y=tornadoes } label="Most tornadoes by state"
+    most_tornadoes_by_state is {
+      group_by:
+        # label="State"
+        state_code is state
+      aggregate:
+        # label="Tornadoes" number="#,##0"
+        tornadoes is tornado_count
+      order_by: tornadoes desc
+      limit: 10
+    }
+
+    # viz=bar { x=state_code y=deaths } label="Most fatalities by state"
+    most_fatalities_by_state is {
+      group_by:
+        # label="State"
+        state_code is state
+      aggregate:
+        # label="Fatalities" number="#,##0"
+        deaths is total_fatalities
+      order_by: deaths desc
+      limit: 10
+    }
+}

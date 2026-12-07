@@ -1,0 +1,5 @@
+##" U.S. tornadoes 1950-2022 from the NOAA Storm Prediction Center, one row per tornado, for emergency managers comparing two rules for which tornadoes get rescue and damage-assessment teams first.
+
+// Only tornados_explore is published. tornados_raw (raw SPC columns) and
+// tornados_dash (dashboard helper) stay in semantic_model.malloy, unexported.
+import { tornados_explore } from "semantic_model.malloy"
