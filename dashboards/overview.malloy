@@ -7,29 +7,81 @@ import "../givens.malloy"
 // are linked by the renderer: hovering one draws a dashed reference line on the
 // others and fades their non-matching bars. Distinct fields keep each chart
 // independent, and give every axis a readable label.
+//
+// The State menu is applied per tile, not in the top-level where:, so the two
+// "by state" charts can still rank every state. Each of them shows the top 10
+// states PLUS the state picked in the menu, even when it is outside the top 10.
 
 #" U.S. tornadoes at a glance: how many, how deadly, where and when.
 # artifact { title="U.S. Tornado Overview" } dashboard { columns=4 }
 query: overview is tornados_explore -> {
   where:
-    state ~ $STATE_PICK,
     ef_rating ~ $EF_RATINGS,
     event_year ~ $YEAR_RANGE
   # colspan=1
   aggregate:
-    # label="Tornadoes"
-    tornado_count
-    # label="Fatalities"
-    total_fatalities
-    # label="Injuries"
-    total_injuries
-    # label="Avg path (mi)"
-    avg_path_miles
+    # label="Tornadoes" number="#,##0"
+    tornado_total is tornado_count { where: state ~ $STATE_PICK }
+    # label="Fatalities" number="#,##0"
+    fatality_total is total_fatalities { where: state ~ $STATE_PICK }
+    # label="Injuries" number="#,##0"
+    # subtitle="Every injury reported for a tornado, as NOAA records it. The data has no severity breakdown, so a minor cut and a hospital stay count the same."
+    injury_total is total_injuries { where: state ~ $STATE_PICK }
+    # label="Avg path (mi)" number="#,##0.0"
+    # subtitle="Average miles a tornado stays on the ground. It matters because Rule B also flags any tornado with a long path (10+ miles by default)."
+    avg_path is avg_path_miles { where: state ~ $STATE_PICK }
   # colspan=2
   nest:
     # break
+    # viz=bar { x=state_code y=tornadoes } label="Most tornadoes by state"
+    # subtitle="Top 10 states by number of tornadoes, out of every state with tornadoes in this selection. A state picked in the State menu is always shown, even outside the top 10."
+    most_tornadoes_by_state is {
+      group_by:
+        # label="State"
+        state_code is state
+      aggregate:
+        tornadoes is tornado_count
+        in_pick is count() { where: state ~ $STATE_PICK }
+        states_picked is all(count(state) { where: state ~ $STATE_PICK })
+        states_total is all(count(state))
+      order_by: tornadoes desc
+      calculate: state_rank is rank()
+    } -> {
+      // Keep the top 10, plus the picked state (only when a state IS picked:
+      // with no pick the filter matches every state).
+      where: state_rank <= 10 or (in_pick > 0 and states_picked < states_total)
+      group_by: state_code
+      aggregate:
+        # label="Tornadoes" number="#,##0"
+        tornadoes is tornadoes.sum()
+      order_by: tornadoes desc
+    }
+
+    # viz=bar { x=state_code y=deaths } label="Most fatalities by state"
+    # subtitle="Top 10 states by deaths. A state picked in the State menu is always shown, even outside the top 10."
+    most_fatalities_by_state is {
+      group_by:
+        # label="State"
+        state_code is state
+      aggregate:
+        deaths is total_fatalities
+        in_pick is count() { where: state ~ $STATE_PICK }
+        states_picked is all(count(state) { where: state ~ $STATE_PICK })
+        states_total is all(count(state))
+      order_by: deaths desc
+      calculate: state_rank is rank()
+    } -> {
+      where: state_rank <= 10 or (in_pick > 0 and states_picked < states_total)
+      group_by: state_code
+      aggregate:
+        # label="Fatalities" number="#,##0"
+        deaths is deaths.sum()
+      order_by: deaths desc
+    }
+
     # viz=line { x=trend_year y=tornadoes zero_baseline=true } label="Tornadoes per year"
     tornadoes_per_year is {
+      where: state ~ $STATE_PICK
       group_by:
         # label="Year" number="0"
         trend_year is event_year
@@ -41,6 +93,7 @@ query: overview is tornados_explore -> {
 
     # viz=line { x=month_name y=tornadoes zero_baseline=true } label="Tornadoes by month"
     tornadoes_by_month is {
+      where: state ~ $STATE_PICK
       group_by:
         # label="Month"
         month_name is
@@ -64,29 +117,5 @@ query: overview is tornados_explore -> {
         # hidden
         month_order is min(month_num)
       order_by: month_order
-    }
-
-    # viz=bar { x=state_code y=tornadoes } label="Most tornadoes by state"
-    most_tornadoes_by_state is {
-      group_by:
-        # label="State"
-        state_code is state
-      aggregate:
-        # label="Tornadoes" number="#,##0"
-        tornadoes is tornado_count
-      order_by: tornadoes desc
-      limit: 10
-    }
-
-    # viz=bar { x=state_code y=deaths } label="Most fatalities by state"
-    most_fatalities_by_state is {
-      group_by:
-        # label="State"
-        state_code is state
-      aggregate:
-        # label="Fatalities" number="#,##0"
-        deaths is total_fatalities
-      order_by: deaths desc
-      limit: 10
     }
 }

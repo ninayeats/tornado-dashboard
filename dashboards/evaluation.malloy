@@ -32,6 +32,10 @@ query: evaluation is rule_eval -> {
     a_f1 is rule_a_f1
     b_f1
     f1_gap is b_f1 - rule_a_f1
+    #" Casualty tornadoes Rule B catches that Rule A misses (B hits − A hits)
+    extra_hits is b_hits - rule_a_hit_count
+    #" Extra tornadoes Rule B flags compared with Rule A (B flagged − A flagged)
+    extra_flagged is b_flagged - rule_a_flagged_count
 }
 
 #" Recall for each rule by decade, with the B − A gap and n = casualty tornadoes

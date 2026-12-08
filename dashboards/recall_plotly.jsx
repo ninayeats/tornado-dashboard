@@ -115,11 +115,12 @@ function PlotlyBars({ rows }) {
       x: rows.map((r) => r.recall),
       y: rows.map((r) => r.state),
       marker: { color: rows.map((r) => (r.below_average ? ACCENT : GRAY)) },
-      customdata: rows.map((r) => [signedPts(r.vs_average), pct(r.national_recall), int(r.casualty_n), int(r.hits), r.rank_label]),
+      customdata: rows.map((r) => [r.vs_average_text, pct(r.national_recall), int(r.casualty_n), int(r.hits), r.rank_label]),
       hovertemplate:
-        "<b>%{y}</b><br>Rank (by recall): <b>%{customdata[4]}</b><br>Recall: %{x:.1%}" +
-        "<br>vs national: %{customdata[0]} (national %{customdata[1]})" +
-        "<br>Casualty tornadoes (n): <b>%{customdata[2]}</b>, %{customdata[3]} flagged by Rule B<extra></extra>",
+        "<b>%{y}</b><br>Share of casualty tornadoes caught: <b>%{x:.1%}</b>" +
+        "<br><b>%{customdata[0]}</b> (%{customdata[1]})" +
+        "<br>Rank among states: <b>%{customdata[4]}</b>" +
+        "<br>Casualty tornadoes: <b>%{customdata[2]}</b>, of which Rule B caught %{customdata[3]}<extra></extra>",
     };
     const layout = {
       height: rows.length * 18 + 70,

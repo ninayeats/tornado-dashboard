@@ -126,11 +126,12 @@ const spec = {
         // (see the recall_by_state view in rule_eval.malloy). Bars are Rule B.
         tooltip: [
           { field: "state", type: "nominal", title: "State" },
-          { field: "rank_label", type: "nominal", title: "Rank (by recall)" },
-          { field: "casualty_n", type: "quantitative", title: "Casualty tornadoes (n)", format: "," },
-          { field: "rule_a_recall", type: "quantitative", title: "Rule A recall", format: ".1%" },
-          { field: "recall", type: "quantitative", title: "Rule B recall", format: ".1%" },
-          { field: "b_vs_a_pts", type: "quantitative", title: "Rule B vs Rule A (pts)", format: "+.1f" },
+          { field: "recall", type: "quantitative", title: "Share of casualty tornadoes caught by Rule B", format: ".1%" },
+          { field: "vs_average_text", type: "nominal", title: "Compared with the national average" },
+          { field: "rule_a_recall", type: "quantitative", title: "Share caught by Rule A", format: ".1%" },
+          { field: "b_vs_a_text", type: "nominal", title: "Rule B compared with Rule A" },
+          { field: "rank_label", type: "nominal", title: "Rank among states" },
+          { field: "casualty_n", type: "quantitative", title: "Casualty tornadoes", format: "," },
         ],
       },
     },

@@ -51,6 +51,25 @@ function f1Note(k) {
   return `${who} (${f1fmt(k.a_f1)} vs ${f1fmt(k.b_f1)}), weighting precision and recall equally.`;
 }
 
+// One plain-English sentence on the trade-off: what Rule B's extra catches
+// cost in extra tornadoes flagged. Numbers come from the evaluation query.
+function tradeOff(k) {
+  if (!k || !isNum(k.extra_hits) || !isNum(k.extra_flagged) || !k.rated_n) return null;
+  const h = k.extra_hits;
+  const f = k.extra_flagged;
+  const share = (v) => (isNum(v) ? `${Math.round(v * 100)} in 100` : "–");
+  const why =
+    isNum(k.a_precision) && isNum(k.b_precision) && k.b_precision < k.a_precision
+      ? `, so a smaller share of its alerts turn out to involve casualties (about ${share(k.b_precision)}, against ${share(k.a_precision)} for Rule A)`
+      : "";
+  if (h > 0 && f > 0) {
+    return `Rule B catches about ${int(h)} more casualty ${h === 1 ? "tornado" : "tornadoes"} than Rule A, but sends teams to about ${int(f)} more tornadoes to do it${why}.`;
+  }
+  if (h === 0 && f === 0) return "In this selection both rules flag exactly the same tornadoes.";
+  if (h === 0) return `Rule B flags about ${int(f)} more tornadoes than Rule A here but catches no extra casualty tornadoes${why}.`;
+  return `Rule B catches ${int(Math.abs(h))} ${h > 0 ? "more" : "fewer"} casualty tornadoes and flags ${int(Math.abs(f))} ${f > 0 ? "more" : "fewer"} tornadoes than Rule A.`;
+}
+
 function recallTitle(rows) {
   const solid = rows.filter((d) => d.casualty_n >= MIN_N_FOR_CALLOUT && isNum(d.gap));
   if (!solid.length) return "Recall by decade (too few casualty tornadoes per decade to call a winner)";
@@ -78,7 +97,7 @@ function precisionTitle(rows) {
 
 // ── charts: Plotly grouped bars (one trace per rule) ──────────────────
 // Same tooltip style as recall_plotly: white hover label, bold heading line,
-// values in bold, gap vs the other rule and n on every bar.
+// values in bold, plain-English gap vs the other rule and n on every bar.
 const INK = "#1f2937";
 
 function baseLayout(extra) {
@@ -99,6 +118,14 @@ const plotConfig = { displayModeBar: false, responsive: true };
 
 // rows -> one bar trace per rule. `custom(r, rule)` gives the trace-specific
 // customdata; every bar gets its gap vs the OTHER rule (signed from its own view).
+// Plain-English gap for tooltips: "4.2 percentage points higher than Rule A".
+const gapText = (v, other) =>
+  !isNum(v)
+    ? "–"
+    : Math.abs(v) < TIE
+      ? `Same as ${other}`
+      : `${pts(v)} percentage points ${v > 0 ? "higher" : "lower"} than ${other}`;
+
 function ruleTraces(rows, { cat, orientation, valueA, valueB, custom, hovertemplate }) {
   return [
     { name: "Rule A", color: COLOR_A, val: valueA, sign: -1, rule: "a" },
@@ -113,7 +140,7 @@ function ruleTraces(rows, { cat, orientation, valueA, valueB, custom, hovertempl
       x: orientation === "h" ? vals : cats,
       y: orientation === "h" ? cats : vals,
       marker: { color: t.color },
-      customdata: rows.map((r) => [t.name, signedPts(isNum(r.gap) ? t.sign * r.gap : NaN), ...custom(r, t.rule)]),
+      customdata: rows.map((r) => [t.name, gapText(isNum(r.gap) ? t.sign * r.gap : NaN, t.rule === "a" ? "Rule B" : "Rule A"), ...custom(r, t.rule)]),
       hovertemplate,
     };
   });
@@ -138,9 +165,9 @@ function RecallChart({ rows }) {
         valueB: "rule_b",
         custom: (r, rule) => [int(rule === "a" ? r.a_hits : r.b_hits), int(r.casualty_n)],
         hovertemplate:
-          "<b>%{x}, %{customdata[0]}</b><br>Recall: <b>%{y:.1%}</b>" +
-          "<br>Gap vs other rule: <b>%{customdata[1]}</b>" +
-          "<br>Casualty tornadoes caught: %{customdata[2]} of n = <b>%{customdata[3]}</b><extra></extra>",
+          "<b>%{x}, %{customdata[0]}</b><br>Share of casualty tornadoes caught: <b>%{y:.1%}</b>" +
+          "<br><b>%{customdata[1]}</b>" +
+          "<br>Caught <b>%{customdata[2]}</b> of %{customdata[3]} casualty tornadoes<extra></extra>",
       }),
     [rows],
   );
@@ -175,10 +202,10 @@ function PrecisionChart({ rows }) {
         valueB: "rule_b",
         custom: (r, rule) => [int(rule === "a" ? r.a_flagged : r.b_flagged), int(r.casualty_n)],
         hovertemplate:
-          "<b>%{y}, %{customdata[0]}</b><br>Precision: <b>%{x:.1%}</b>" +
-          "<br>Gap vs other rule: <b>%{customdata[1]}</b>" +
-          "<br>n (tornadoes flagged by this rule): <b>%{customdata[2]}</b>" +
-          "<br>Casualty tornadoes in state: %{customdata[3]}<extra></extra>",
+          "<b>%{y}, %{customdata[0]}</b><br>Share of flagged tornadoes that hurt or killed someone: <b>%{x:.1%}</b>" +
+          "<br><b>%{customdata[1]}</b>" +
+          "<br>Tornadoes flagged: <b>%{customdata[2]}</b>" +
+          "<br>Casualty tornadoes in the state: %{customdata[3]}<extra></extra>",
       }),
     [rows],
   );
@@ -322,7 +349,7 @@ export default function Dashboard({ dashboard, givens }) {
 
       {kpi.error ? <div style={{ color: "var(--dash-danger, #b91c1c)" }}>{String(kpi.error.message ?? kpi.error)}</div> : null}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 14, marginBottom: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 14, marginBottom: 10 }}>
         <KpiCard
           title="Precision"
           question="Of the tornadoes a rule flags, how many had casualties?"
@@ -354,6 +381,10 @@ export default function Dashboard({ dashboard, givens }) {
           bN={`n = ${int(k?.rated_n)} rated tornadoes`}
         />
       </div>
+
+      {tradeOff(k) ? (
+        <p style={{ margin: "0 0 16px", fontSize: 15, lineHeight: 1.5 }}>{tradeOff(k)}</p>
+      ) : null}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(420px, 1fr))", gap: 14 }}>
         <ChartCard

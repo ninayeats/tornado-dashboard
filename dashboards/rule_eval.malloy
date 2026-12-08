@@ -47,6 +47,26 @@ source: rule_eval is tornados_explore extend {
       national_recall is all(b_hits) / all(casualty_tornado_count)
       vs_average is b_recall - all(b_hits) / all(casualty_tornado_count)
       below_average is b_recall < all(b_hits) / all(casualty_tornado_count)
+      #" Plain-English gap vs the national average, for tooltips,
+      #" e.g. '5.1 percentage points above the national average'
+      vs_average_text is
+        pick 'Same as the national average'
+          when round(abs(b_recall - all(b_hits) / all(casualty_tornado_count)) * 100, 1) = 0
+        else concat(
+          round(abs(b_recall - all(b_hits) / all(casualty_tornado_count)) * 100, 1)::string,
+          ' percentage points ',
+          pick 'above' when b_recall > all(b_hits) / all(casualty_tornado_count) else 'below',
+          ' the national average'
+        )
+      #" Plain-English Rule B vs Rule A gap, for tooltips, e.g. '4.2 percentage points more than Rule A'
+      b_vs_a_text is
+        pick 'Same as Rule A' when round(abs(b_recall - rule_a_recall) * 100, 1) = 0
+        else concat(
+          round(abs(b_recall - rule_a_recall) * 100, 1)::string,
+          ' percentage points ',
+          pick 'more' when b_recall > rule_a_recall else 'less',
+          ' than Rule A'
+        )
     having: casualty_tornado_count >= 30
     order_by: recall desc
     calculate:

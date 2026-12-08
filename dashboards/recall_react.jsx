@@ -126,7 +126,7 @@ function Bars({ rows }) {
             </div>
             <div
               role="img"
-              aria-label={`${r.state}: ranked ${r.rank_label}, recall ${pct(r.recall)}, ${signedPts(r.vs_average)} vs national, ${int(r.casualty_n)} casualty tornadoes`}
+              aria-label={`${r.state}: Rule B caught ${pct(r.recall)} of ${int(r.casualty_n)} casualty tornadoes, ${r.vs_average_text}, ranked ${r.rank_label}`}
               style={{ height: ROW_H - 4, width: at(r.recall), background: r.below_average ? ACCENT : GRAY, borderRadius: "0 2px 2px 0", zIndex: 1, opacity: hover && hover.row !== r ? 0.55 : 1 }}
               onMouseMove={(e) => {
                 const box = e.currentTarget.closest("[data-chart]").getBoundingClientRect();
@@ -148,10 +148,10 @@ function Bars({ rows }) {
       {hover ? (
         <div style={{ position: "absolute", left: Math.min(hover.x + 14, 9999), top: hover.y + 10, zIndex: 5, pointerEvents: "none", background: "#fff", border: "1px solid #d1d5db", borderRadius: 6, boxShadow: "0 2px 8px rgba(0,0,0,.12)", padding: "6px 9px", lineHeight: 1.5, whiteSpace: "nowrap" }}>
           <div style={{ fontWeight: 650 }}>{hover.row.state}</div>
-          <div>Rank (by recall): <strong>{hover.row.rank_label}</strong></div>
-          <div>Recall: <strong>{pct(hover.row.recall)}</strong></div>
-          <div>vs national: <strong>{signedPts(hover.row.vs_average)}</strong> (national {pct(hover.row.national_recall)})</div>
-          <div>Casualty tornadoes (n): <strong>{int(hover.row.casualty_n)}</strong>, {int(hover.row.hits)} flagged by Rule B</div>
+          <div>Share of casualty tornadoes caught: <strong>{pct(hover.row.recall)}</strong></div>
+          <div><strong>{hover.row.vs_average_text}</strong> ({pct(hover.row.national_recall)})</div>
+          <div>Rank among states: <strong>{hover.row.rank_label}</strong></div>
+          <div>Casualty tornadoes: <strong>{int(hover.row.casualty_n)}</strong>, of which Rule B caught {int(hover.row.hits)}</div>
         </div>
       ) : null}
     </div>
