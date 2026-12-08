@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
-import { Controls, Given, VegaChart, useGiven, useQuery } from "@malloyyo/dashboard";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import Plotly from "plotly.js-dist-min";
+import { Controls, Given, useGiven, useQuery } from "@malloyyo/dashboard";
 
 // Layout for dashboards/evaluation.malloy. Every number comes from a query in
 // that file; this component only arranges it, words the takeaways and draws
-// the charts. One consistent colour per rule everywhere: Rule A neutral gray,
+// the charts (Plotly, as in recall_plotly). One consistent colour per rule everywhere: Rule A neutral gray,
 // Rule B the accent blue.
 const COLOR_A = "#7B8494";
 const COLOR_B = "#2563EB";
@@ -75,85 +76,134 @@ function precisionTitle(rows) {
   return `Rule B gives up precision in ${scope} with the most casualty tornadoes, most in ${worst.state} (${signedPts(worst.gap)})`;
 }
 
-// ── chart specs (wide rows from Malloy, folded to one bar per rule) ───
-function foldFor(nExpr) {
-  return [
-    { fold: ["rule_a", "rule_b"], as: ["rule_key", "value"] },
-    { calculate: "datum.rule_key === 'rule_a' ? 'Rule A' : 'Rule B'", as: "Rule" },
-    // Gap vs the OTHER rule, in percentage points, signed from this bar's view.
-    { calculate: "(datum.rule_key === 'rule_a' ? -datum.gap : datum.gap) * 100", as: "gap_vs_other_pts" },
-    { calculate: nExpr, as: "n_for_rule" },
-  ];
+// ── charts: Plotly grouped bars (one trace per rule) ──────────────────
+// Same tooltip style as recall_plotly: white hover label, bold heading line,
+// values in bold, gap vs the other rule and n on every bar.
+const INK = "#1f2937";
+
+function baseLayout(extra) {
+  return {
+    paper_bgcolor: "rgba(0,0,0,0)",
+    plot_bgcolor: "rgba(0,0,0,0)",
+    font: { family: "system-ui, sans-serif", size: 12, color: "#4B5563" },
+    barmode: "group",
+    bargap: 0.22,
+    bargroupgap: 0.06,
+    legend: { orientation: "h", x: 0, y: 1.02, yanchor: "bottom", font: { size: 12 } },
+    hoverlabel: { bgcolor: "#fff", bordercolor: "#d1d5db", font: { color: INK } },
+    ...extra,
+  };
 }
 
-const colorEnc = {
-  field: "Rule",
-  type: "nominal",
-  scale: { domain: ["Rule A", "Rule B"], range: [COLOR_A, COLOR_B] },
-  legend: { orient: "top", title: null, labelFontSize: 12 },
-};
+const plotConfig = { displayModeBar: false, responsive: true };
 
-const baseConfig = {
-  view: { stroke: null },
-  axis: { labelColor: "#4B5563", titleColor: "#4B5563", gridColor: "#E5E7EB", domainColor: "#9CA3AF", tickColor: "#9CA3AF" },
-};
+// rows -> one bar trace per rule. `custom(r, rule)` gives the trace-specific
+// customdata; every bar gets its gap vs the OTHER rule (signed from its own view).
+function ruleTraces(rows, { cat, orientation, valueA, valueB, custom, hovertemplate }) {
+  return [
+    { name: "Rule A", color: COLOR_A, val: valueA, sign: -1, rule: "a" },
+    { name: "Rule B", color: COLOR_B, val: valueB, sign: 1, rule: "b" },
+  ].map((t) => {
+    const cats = rows.map(cat);
+    const vals = rows.map((r) => r[t.val]);
+    return {
+      type: "bar",
+      name: t.name,
+      orientation,
+      x: orientation === "h" ? vals : cats,
+      y: orientation === "h" ? cats : vals,
+      marker: { color: t.color },
+      customdata: rows.map((r) => [t.name, signedPts(isNum(r.gap) ? t.sign * r.gap : NaN), ...custom(r, t.rule)]),
+      hovertemplate,
+    };
+  });
+}
 
-const recallSpec = {
-  width: "container",
-  height: 260,
-  transform: foldFor("datum.rule_key === 'rule_a' ? datum.a_hits : datum.b_hits"),
-  mark: { type: "bar", cornerRadiusEnd: 2 },
-  encoding: {
-    x: { field: "decade", type: "ordinal", title: null, axis: { labelExpr: "datum.label + 's'", labelAngle: 0 } },
-    xOffset: { field: "Rule" },
-    y: {
-      field: "value",
-      type: "quantitative",
-      title: "Recall (share of casualty tornadoes flagged)",
-      axis: { format: ".0%" },
-      scale: { zero: true, domain: [0, 1] },
-    },
-    color: colorEnc,
-    tooltip: [
-      { field: "decade", type: "ordinal", title: "Decade" },
-      { field: "Rule", type: "nominal" },
-      { field: "value", type: "quantitative", title: "Recall", format: ".1%" },
-      { field: "gap_vs_other_pts", type: "quantitative", title: "Gap vs other rule (pts)", format: "+.1f" },
-      { field: "n_for_rule", type: "quantitative", title: "Casualty tornadoes caught", format: "," },
-      { field: "casualty_n", type: "quantitative", title: "n (casualty tornadoes)", format: "," },
-    ],
-  },
-  config: baseConfig,
-};
+function PlotlyChart({ data, layout }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (ref.current) Plotly.react(ref.current, data, layout, plotConfig);
+  }, [data, layout]);
+  useEffect(() => () => ref.current && Plotly.purge(ref.current), []);
+  return <div ref={ref} style={{ width: "100%" }} />;
+}
 
-const precisionSpec = {
-  width: "container",
-  height: { step: 13 },
-  transform: foldFor("datum.rule_key === 'rule_a' ? datum.a_flagged : datum.b_flagged"),
-  mark: { type: "bar", cornerRadiusEnd: 2 },
-  encoding: {
-    // Row order comes from the query (biggest precision cost for Rule B first).
-    y: { field: "state", type: "nominal", title: null, sort: { field: "gap", op: "min", order: "ascending" } },
-    yOffset: { field: "Rule" },
-    x: {
-      field: "value",
-      type: "quantitative",
-      title: "Precision (share of flagged tornadoes with casualties)",
-      axis: { format: ".0%" },
-      scale: { zero: true },
-    },
-    color: colorEnc,
-    tooltip: [
-      { field: "state", type: "nominal", title: "State" },
-      { field: "Rule", type: "nominal" },
-      { field: "value", type: "quantitative", title: "Precision", format: ".1%" },
-      { field: "gap_vs_other_pts", type: "quantitative", title: "Gap vs other rule (pts)", format: "+.1f" },
-      { field: "n_for_rule", type: "quantitative", title: "n (tornadoes flagged by this rule)", format: "," },
-      { field: "casualty_n", type: "quantitative", title: "Casualty tornadoes in state", format: "," },
-    ],
-  },
-  config: baseConfig,
-};
+function RecallChart({ rows }) {
+  const data = useMemo(
+    () =>
+      ruleTraces(rows, {
+        cat: (r) => `${r.decade}s`,
+        orientation: "v",
+        valueA: "rule_a",
+        valueB: "rule_b",
+        custom: (r, rule) => [int(rule === "a" ? r.a_hits : r.b_hits), int(r.casualty_n)],
+        hovertemplate:
+          "<b>%{x}, %{customdata[0]}</b><br>Recall: <b>%{y:.1%}</b>" +
+          "<br>Gap vs other rule: <b>%{customdata[1]}</b>" +
+          "<br>Casualty tornadoes caught: %{customdata[2]} of n = <b>%{customdata[3]}</b><extra></extra>",
+      }),
+    [rows],
+  );
+  const layout = useMemo(
+    () =>
+      baseLayout({
+        height: 300,
+        margin: { l: 56, r: 12, t: 30, b: 36 },
+        xaxis: { type: "category", fixedrange: true, ticks: "" },
+        yaxis: {
+          range: [0, 1],
+          tickformat: ".0%",
+          gridcolor: "#E5E7EB",
+          zeroline: true,
+          zerolinecolor: "#9CA3AF",
+          title: { text: "Recall (share of casualty tornadoes flagged)", font: { size: 12 } },
+          fixedrange: true,
+        },
+      }),
+    [],
+  );
+  return <PlotlyChart data={data} layout={layout} />;
+}
+
+function PrecisionChart({ rows }) {
+  const data = useMemo(
+    () =>
+      ruleTraces(rows, {
+        cat: (r) => r.state,
+        orientation: "h",
+        valueA: "rule_a",
+        valueB: "rule_b",
+        custom: (r, rule) => [int(rule === "a" ? r.a_flagged : r.b_flagged), int(r.casualty_n)],
+        hovertemplate:
+          "<b>%{y}, %{customdata[0]}</b><br>Precision: <b>%{x:.1%}</b>" +
+          "<br>Gap vs other rule: <b>%{customdata[1]}</b>" +
+          "<br>n (tornadoes flagged by this rule): <b>%{customdata[2]}</b>" +
+          "<br>Casualty tornadoes in state: %{customdata[3]}<extra></extra>",
+      }),
+    [rows],
+  );
+  const layout = useMemo(
+    () =>
+      baseLayout({
+        height: rows.length * 30 + 90,
+        margin: { l: 44, r: 12, t: 30, b: 52 },
+        xaxis: {
+          rangemode: "tozero",
+          tickformat: ".0%",
+          gridcolor: "#E5E7EB",
+          zeroline: true,
+          zerolinecolor: "#9CA3AF",
+          title: { text: "Precision (share of flagged tornadoes with casualties)", font: { size: 12 } },
+          fixedrange: true,
+        },
+        // Query order is biggest Rule B precision cost first; reversed puts it at the top.
+        yaxis: { type: "category", autorange: "reversed", fixedrange: true, ticks: "", automargin: true },
+        legend: { orientation: "h", x: 0, y: 1.02, yanchor: "bottom", font: { size: 12 }, traceorder: "normal" },
+      }),
+    [rows.length],
+  );
+  return <PlotlyChart data={data} layout={layout} />;
+}
 
 // ── pieces ────────────────────────────────────────────────────────────
 const muted = { color: "var(--dash-muted, #6b7280)" };
@@ -243,72 +293,6 @@ function ChartCard({ title, subtitle, loading, error, children }) {
   );
 }
 
-// <VegaChart> gives Vega no tooltip handler, so Vega falls back to a native
-// `title` attribute on the chart container, which the browser often never shows
-// inside the sandboxed dashboard frame. Vega still computes each bar's tooltip
-// (from the spec's `tooltip` encoding) and attaches the bar's scenegraph item to
-// its SVG node as `__data__`, the same lookup Vega's own event handler uses. So:
-// on mouse move, walk up from the hovered SVG node to that item and draw its
-// tooltip ourselves; drop the native title so there is never a second tooltip.
-// headingFirst: show the first tooltip entry's value as a bold heading.
-function VegaWithTooltip({ spec, rows, headingFirst = true }) {
-  const [tip, setTip] = useState(null); // { entries, x, y, flip }
-  const onMove = (e) => {
-    const box = e.currentTarget;
-    box.querySelectorAll("[title]").forEach((n) => n.removeAttribute("title"));
-    let el = e.target;
-    let item = null;
-    while (el && el !== box) {
-      if (el.__data__ && el.__data__.tooltip) {
-        item = el.__data__;
-        break;
-      }
-      el = el.parentNode;
-    }
-    if (!item) return setTip(null);
-    const r = box.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    setTip({ entries: Object.entries(item.tooltip), x, y: e.clientY - r.top, flip: x > r.width - 260 });
-  };
-  return (
-    <div style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={() => setTip(null)}>
-      <VegaChart spec={spec} data={rows} />
-      {tip ? (
-        <div
-          role="tooltip"
-          style={{
-            position: "absolute",
-            top: tip.y + 12,
-            left: tip.flip ? undefined : tip.x + 14,
-            right: tip.flip ? `calc(100% - ${tip.x - 14}px)` : undefined,
-            zIndex: 5,
-            pointerEvents: "none",
-            background: "#fff",
-            border: "1px solid #d1d5db",
-            borderRadius: 6,
-            boxShadow: "0 2px 8px rgba(0,0,0,.12)",
-            padding: "6px 9px",
-            fontSize: 12,
-            lineHeight: 1.5,
-            whiteSpace: "nowrap",
-            color: "#1f2937",
-          }}
-        >
-          {tip.entries.map(([k, v], i) =>
-            headingFirst && i === 0 ? (
-              <div key={k} style={{ fontWeight: 650 }}>{v}</div>
-            ) : (
-              <div key={k}>
-                <span style={{ color: "#6b7280" }}>{k}:</span> <strong>{v}</strong>
-              </div>
-            ),
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 // ── the dashboard ─────────────────────────────────────────────────────
 export default function Dashboard({ dashboard, givens }) {
   const kpi = useQuery({ query: "evaluation", givens });
@@ -378,7 +362,7 @@ export default function Dashboard({ dashboard, givens }) {
           loading={decade.loading && !decadeRows.length}
           error={decade.error}
         >
-          <VegaWithTooltip spec={recallSpec} rows={decadeRows} headingFirst={false} />
+          <RecallChart rows={decadeRows} />
         </ChartCard>
         <ChartCard
           title={states.loading && !stateRows.length ? "Precision in the top 10 states" : precisionTitle(stateRows)}
@@ -386,7 +370,7 @@ export default function Dashboard({ dashboard, givens }) {
           loading={states.loading && !stateRows.length}
           error={states.error}
         >
-          <VegaWithTooltip spec={precisionSpec} rows={stateRows} />
+          <PrecisionChart rows={stateRows} />
         </ChartCard>
       </div>
     </div>
